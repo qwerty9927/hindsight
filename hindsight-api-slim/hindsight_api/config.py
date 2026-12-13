@@ -692,6 +692,13 @@ ENV_EMBEDDINGS_NVIDIA_BASE_URL = "HINDSIGHT_API_EMBEDDINGS_NVIDIA_BASE_URL"
 ENV_EMBEDDINGS_NVIDIA_DIMENSIONS = "HINDSIGHT_API_EMBEDDINGS_NVIDIA_DIMENSIONS"
 ENV_EMBEDDINGS_NVIDIA_BATCH_SIZE = "HINDSIGHT_API_EMBEDDINGS_NVIDIA_BATCH_SIZE"
 
+# Cloudflare Workers AI embeddings
+ENV_EMBEDDINGS_CLOUDFLARE_API_KEY = "HINDSIGHT_API_EMBEDDINGS_CLOUDFLARE_API_KEY"
+ENV_EMBEDDINGS_CLOUDFLARE_ACCOUNT_ID = "HINDSIGHT_API_EMBEDDINGS_CLOUDFLARE_ACCOUNT_ID"
+ENV_EMBEDDINGS_CLOUDFLARE_MODEL = "HINDSIGHT_API_EMBEDDINGS_CLOUDFLARE_MODEL"
+ENV_EMBEDDINGS_CLOUDFLARE_BASE_URL = "HINDSIGHT_API_EMBEDDINGS_CLOUDFLARE_BASE_URL"
+ENV_EMBEDDINGS_CLOUDFLARE_BATCH_SIZE = "HINDSIGHT_API_EMBEDDINGS_CLOUDFLARE_BATCH_SIZE"
+
 # Deprecated: Legacy shared Cohere API key (for backward compatibility)
 ENV_COHERE_API_KEY = "HINDSIGHT_API_COHERE_API_KEY"
 
@@ -1766,6 +1773,10 @@ DEFAULT_EMBEDDINGS_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 # provider inside pgvector HNSW's 2000-dimension index limit out of the box.
 DEFAULT_EMBEDDINGS_NVIDIA_DIMENSIONS = 1024
 DEFAULT_EMBEDDINGS_NVIDIA_BATCH_SIZE = 100
+
+DEFAULT_EMBEDDINGS_CLOUDFLARE_MODEL = "@cf/baai/bge-small-en-v1.5"
+DEFAULT_EMBEDDINGS_CLOUDFLARE_BASE_URL = "https://api.cloudflare.com/client/v4"
+DEFAULT_EMBEDDINGS_CLOUDFLARE_BATCH_SIZE = 100
 
 DEFAULT_RERANKER_TYPESAFE_MODEL = "jev-latest"
 DEFAULT_RERANKER_TYPESAFE_BASE_URL = "https://api.typesafe.ai"
@@ -4419,6 +4430,11 @@ class HindsightConfig:
     embeddings_nvidia_base_url: str = DEFAULT_EMBEDDINGS_NVIDIA_BASE_URL
     embeddings_nvidia_dimensions: int = DEFAULT_EMBEDDINGS_NVIDIA_DIMENSIONS
     embeddings_nvidia_batch_size: int = DEFAULT_EMBEDDINGS_NVIDIA_BATCH_SIZE
+    embeddings_cloudflare_api_key: str | None = None
+    embeddings_cloudflare_account_id: str | None = None
+    embeddings_cloudflare_model: str = DEFAULT_EMBEDDINGS_CLOUDFLARE_MODEL
+    embeddings_cloudflare_base_url: str = DEFAULT_EMBEDDINGS_CLOUDFLARE_BASE_URL
+    embeddings_cloudflare_batch_size: int = DEFAULT_EMBEDDINGS_CLOUDFLARE_BATCH_SIZE
     file_parser_markitdown_ocr_enabled: bool = DEFAULT_FILE_PARSER_MARKITDOWN_OCR_ENABLED
     file_parser_markitdown_ocr_api_key: str | None = None
     file_parser_markitdown_ocr_base_url: str | None = None
@@ -4617,6 +4633,7 @@ class HindsightConfig:
         "reranker_openrouter_base_url",
         "embeddings_zeroentropy_base_url",
         "embeddings_nvidia_base_url",
+        "embeddings_cloudflare_base_url",
         "reranker_zeroentropy_base_url",
         "reranker_siliconflow_base_url",
         "reranker_nvidia_base_url",
@@ -4630,6 +4647,7 @@ class HindsightConfig:
         "embeddings_openai_api_key",
         "embeddings_zeroentropy_api_key",
         "embeddings_nvidia_api_key",
+        "embeddings_cloudflare_api_key",
         "embeddings_hindsight_api_key",
         "reranker_hindsight_api_key",
         # File storage credentials
@@ -5612,6 +5630,19 @@ class HindsightConfig:
                 ENV_EMBEDDINGS_NVIDIA_BATCH_SIZE,
                 getenv(ENV_EMBEDDINGS_NVIDIA_BATCH_SIZE),
                 DEFAULT_EMBEDDINGS_NVIDIA_BATCH_SIZE,
+            ),
+            # Cloudflare Workers AI embeddings
+            embeddings_cloudflare_api_key=getenv(ENV_EMBEDDINGS_CLOUDFLARE_API_KEY) or getenv("CLOUDFLARE_API_TOKEN"),
+            embeddings_cloudflare_account_id=getenv(ENV_EMBEDDINGS_CLOUDFLARE_ACCOUNT_ID)
+            or getenv("CLOUDFLARE_ACCOUNT_ID"),
+            embeddings_cloudflare_model=getenv(ENV_EMBEDDINGS_CLOUDFLARE_MODEL, DEFAULT_EMBEDDINGS_CLOUDFLARE_MODEL),
+            embeddings_cloudflare_base_url=getenv(
+                ENV_EMBEDDINGS_CLOUDFLARE_BASE_URL, DEFAULT_EMBEDDINGS_CLOUDFLARE_BASE_URL
+            ),
+            embeddings_cloudflare_batch_size=_parse_positive_int(
+                ENV_EMBEDDINGS_CLOUDFLARE_BATCH_SIZE,
+                getenv(ENV_EMBEDDINGS_CLOUDFLARE_BATCH_SIZE),
+                DEFAULT_EMBEDDINGS_CLOUDFLARE_BATCH_SIZE,
             ),
             # LiteLLM embeddings (with backward-compatible fallback to shared config)
             embeddings_litellm_api_base=getenv(ENV_EMBEDDINGS_LITELLM_API_BASE)

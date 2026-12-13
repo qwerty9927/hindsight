@@ -31,6 +31,9 @@ from pydantic import BaseModel
 
 from .._thread_limits import bound_onnx_session
 from ..config import (
+    DEFAULT_EMBEDDINGS_CLOUDFLARE_BASE_URL,
+    DEFAULT_EMBEDDINGS_CLOUDFLARE_BATCH_SIZE,
+    DEFAULT_EMBEDDINGS_CLOUDFLARE_MODEL,
     DEFAULT_EMBEDDINGS_COHERE_MODEL,
     DEFAULT_EMBEDDINGS_GEMINI_MODEL,
     DEFAULT_EMBEDDINGS_HINDSIGHT_MODEL,
@@ -54,6 +57,8 @@ from ..config import (
     DEFAULT_EMBEDDINGS_ZEROENTROPY_MODEL,
     DEFAULT_LITELLM_API_BASE,
     DEFAULT_ZEROENTROPY_BASE_URL,
+    ENV_EMBEDDINGS_CLOUDFLARE_ACCOUNT_ID,
+    ENV_EMBEDDINGS_CLOUDFLARE_API_KEY,
     ENV_EMBEDDINGS_COHERE_API_KEY,
     ENV_EMBEDDINGS_GEMINI_API_KEY,
     ENV_EMBEDDINGS_HINDSIGHT_API_KEY,
@@ -1731,6 +1736,134 @@ class NvidiaEmbeddings(Embeddings):
         return [item.embedding for item in sorted(parsed.data, key=lambda item: item.index)]
 
 
+class _CloudflareEmbedResult(BaseModel):
+    shape: list[int] | None = None
+    data: list[list[float]]
+
+
+class _CloudflareEmbedResponse(BaseModel):
+    success: bool = True
+    result: _CloudflareEmbedResult | None = None
+    errors: list[dict[str, Any]] = []
+
+
+class CloudflareEmbeddings(Embeddings):
+    """
+    Cloudflare Workers AI embeddings implementation.
+
+    Posts ``{"text": [...]}`` to Cloudflare's Workers AI ``/ai/run/@cf/...``
+    endpoint and unwraps the ``{"result": {"data": [...]}}`` envelope.
+    """
+
+    KNOWN_DIMENSIONS: dict[str, int] = {
+        "@cf/baai/bge-small-en-v1.5": 384,
+        "@cf/baai/bge-base-en-v1.5": 768,
+        "@cf/baai/bge-large-en-v1.5": 1024,
+        "@cf/baai/bge-m3": 1024,
+        "@cf/google/embeddinggemma-300m": 768,
+        "@cf/qwen/qwen3-embedding-0.6b": 1024,
+    }
+
+    def __init__(
+        self,
+        api_key: str,
+        account_id: str | None = None,
+        model: str = DEFAULT_EMBEDDINGS_CLOUDFLARE_MODEL,
+        base_url: str = DEFAULT_EMBEDDINGS_CLOUDFLARE_BASE_URL,
+        batch_size: int = DEFAULT_EMBEDDINGS_CLOUDFLARE_BATCH_SIZE,
+        timeout: float = 60.0,
+        retry_policy: RetryPolicy | None = None,
+    ):
+        if batch_size < 1:
+            raise ValueError("Cloudflare embeddings batch_size must be >= 1")
+        normalized_model = model if model.startswith("@") else f"@cf/{model.lstrip('/')}"
+        clean_base = base_url.rstrip("/")
+        if clean_base.endswith("/ai/run") or clean_base.endswith("/workers-ai"):
+            embed_url = f"{clean_base}/{normalized_model}"
+        else:
+            if not account_id:
+                raise ValueError(
+                    f"{ENV_EMBEDDINGS_CLOUDFLARE_ACCOUNT_ID} (or CLOUDFLARE_ACCOUNT_ID) is required "
+                    "when using Cloudflare embeddings"
+                )
+            embed_url = f"{clean_base}/accounts/{account_id}/ai/run/{normalized_model}"
+
+        self.api_key = api_key
+        self.account_id = account_id
+        self.model = normalized_model
+        self.base_url = clean_base
+        self.embed_url = embed_url
+        self.batch_size = batch_size
+        self.timeout = timeout
+        self.retry_policy = retry_policy or RetryPolicy()
+        self._session: LoopLocalSession | None = None
+        self._dimension: int | None = None
+
+    @property
+    def provider_name(self) -> str:
+        return "cloudflare"
+
+    @property
+    def dimension(self) -> int:
+        if self._dimension is None:
+            raise RuntimeError("Embeddings not initialized. Call initialize() first.")
+        return self._dimension
+
+    async def initialize(self) -> None:
+        if self._session is not None:
+            return
+        logger.info(
+            f"Embeddings: initializing Cloudflare provider with model {self.model} (batch_size={self.batch_size})"
+        )
+        self._session = LoopLocalSession(
+            timeout=per_phase_timeout(self.timeout),
+            headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+        )
+        known_dim = self.KNOWN_DIMENSIONS.get(self.model)
+        if known_dim is not None:
+            self._dimension = known_dim
+        else:
+            probe = await self._embed_batch(["dimension probe"], self.retry_policy.new_budget())
+            if not probe or not probe[0]:
+                raise RuntimeError(f"Cloudflare dimension probe returned empty vector for model {self.model}")
+            self._dimension = len(probe[0])
+        logger.info(f"Embeddings: Cloudflare provider initialized (model: {self.model}, dim: {self._dimension})")
+
+    async def encode(self, texts: list[str]) -> list[list[float]]:
+        if self._session is None:
+            raise RuntimeError("Embeddings not initialized. Call initialize() first.")
+        if not texts:
+            return []
+        budget = self.retry_policy.new_budget()
+        return await self._encode_batched(texts, lambda batch: self._embed_batch(batch, budget))
+
+    async def _embed_batch(self, batch: list[str], budget: "RetryBudget") -> list[list[float]]:
+        assert self._session is not None
+        session = self._session.get()
+
+        async def post_batch() -> Any:
+            async with session.post(self.embed_url, json={"text": batch}) as response:
+                await raise_for_status(response)
+                return await response.json(content_type=None)
+
+        try:
+            body = await acall_with_retry(
+                post_batch, policy=self.retry_policy, budget=budget, provider=self.provider_name
+            )
+        except _HTTP_ERRORS as e:
+            raise RuntimeError(f"Cloudflare embedding request failed: {e}") from e
+
+        parsed = _CloudflareEmbedResponse.model_validate(body)
+        if not parsed.success or parsed.result is None:
+            raise RuntimeError(f"Cloudflare embedding request returned unsuccessful response: {parsed.errors}")
+        if len(parsed.result.data) != len(batch):
+            raise RuntimeError(
+                f"Cloudflare returned {len(parsed.result.data)} embeddings for {len(batch)} input texts; "
+                "expected exact 1:1 alignment"
+            )
+        return parsed.result.data
+
+
 class LiteLLMEmbeddings(Embeddings):
     """
     LiteLLM embeddings implementation using LiteLLM proxy's /embeddings endpoint.
@@ -2856,9 +2989,27 @@ def _create_embeddings(config: "ConfigLike") -> Embeddings:
             ),
             config,
         )
+    elif provider == "cloudflare":
+        api_key = config.embeddings_cloudflare_api_key
+        if not api_key:
+            raise ValueError(
+                f"{ENV_EMBEDDINGS_CLOUDFLARE_API_KEY} (or CLOUDFLARE_API_TOKEN) is required "
+                f"when {ENV_EMBEDDINGS_PROVIDER} is 'cloudflare'"
+            )
+        return _with_request_concurrency(
+            CloudflareEmbeddings(
+                api_key=api_key,
+                account_id=config.embeddings_cloudflare_account_id,
+                model=config.embeddings_cloudflare_model,
+                base_url=config.embeddings_cloudflare_base_url,
+                batch_size=config.embeddings_cloudflare_batch_size,
+                retry_policy=_retry_policy_from_config(config),
+            ),
+            config,
+        )
     else:
         raise ValueError(
             f"Unknown embeddings provider: {provider}. "
             f"Supported: 'local', 'onnx', 'tei', 'openai', 'openai-codex', 'openrouter', 'requesty', 'cohere', 'google', "
-            f"'zeroentropy', 'hindsight', 'nvidia', 'litellm', 'litellm-sdk'"
+            f"'zeroentropy', 'hindsight', 'nvidia', 'cloudflare', 'litellm', 'litellm-sdk'"
         )
